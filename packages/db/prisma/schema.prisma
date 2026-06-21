@@ -1,0 +1,518 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── ENUMS ────────────────────────────────────────────────────────────────────
+
+enum GroupCategory         { ice fitness other }
+enum Gender                { male female }
+enum StudentStatus         { active archived }
+enum LessonStatus          { scheduled cancelled }
+enum LessonCategory        { ice fitness other }
+enum HolidayType           { holiday eve vacation }
+enum AttendanceStatus      { present absent trial }
+enum AttendanceLessonType  { regular trial }
+enum PricingTrack          { monthly_full_price monthly_direct_debit annual_full_payment }
+enum EnrollmentStatus      { active paused cancelled completed }
+enum ChargeType            { monthly_fee annual_fee registration_fee trial_fee equipment_fee other }
+enum ChargeStatus          { pending partially_paid paid overdue waived }
+enum PaymentMethod         { cash bank_transfer credit_card cheque direct_debit other }
+enum PaymentSource         { manual green_invoice_webhook }
+enum GIDocumentType        { invoice receipt quote credit_invoice }
+enum PaymentLinkStatus     { active inactive }
+enum UnmatchedReason       { no_match multiple_matches no_identifying_info no_transactions error }
+enum UnmatchedStatus       { pending resolved }
+enum DocumentType          { registration_form health_declaration_scan medical_certificate id_copy signed_waiver other }
+enum DocumentStatus        { pending received approved rejected }
+enum HealthDeclarationMatchStatus { pending auto_matched manual_matched no_match }
+enum TrialStatus           { form_submitted pending scheduled completed cancelled not_registered }
+enum AuditAction           { create update delete login logout export import }
+enum BlockType             { ip email }
+
+// ─── SEASONS & GROUPS ─────────────────────────────────────────────────────────
+
+model Season {
+  id         String   @id @default(uuid())
+  legacy_id  String?  @unique
+  name       String
+  start_date DateTime @db.Date
+  end_date   DateTime @db.Date
+  is_active  Boolean  @default(false)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  group_seasons GroupSeason[]
+
+  @@map("seasons")
+}
+
+model Group {
+  id          String        @id @default(uuid())
+  legacy_id   String?       @unique
+  name        String
+  description String?
+  category    GroupCategory @default(ice)
+  active      Boolean       @default(true)
+  created_at  DateTime      @default(now())
+  updated_at  DateTime      @updatedAt
+
+  group_seasons GroupSeason[]
+
+  @@map("groups")
+}
+
+model GroupSeason {
+  id                 String   @id @default(uuid())
+  legacy_id          String?  @unique
+  group_id           String
+  group              Group    @relation(fields: [group_id], references: [id])
+  season_id          String
+  season             Season   @relation(fields: [season_id], references: [id])
+  // [{ day_of_week, start_time, end_time, location, lesson_category }]
+  schedule           Json     @default("[]")
+  // [{ name, days_included: string[], description? }]
+  enrollment_options Json     @default("[]")
+  whatsapp_link      String?
+  active             Boolean  @default(true)
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  coaches        GroupSeasonCoach[]
+  lessons        Lesson[]
+  enrollments    Enrollment[]
+  pricing_plans  PricingPlan[]
+  trial_requests TrialRequest[]
+
+  @@unique([group_id, season_id])
+  @@map("group_seasons")
+}
+
+model Coach {
+  id         String   @id @default(uuid())
+  legacy_id  String?  @unique
+  name       String
+  phone      String?
+  email      String?
+  active     Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  group_season_coaches GroupSeasonCoach[]
+  lesson_coaches       LessonCoach[]
+
+  @@map("coaches")
+}
+
+model GroupSeasonCoach {
+  group_season_id String
+  coach_id        String
+  group_season    GroupSeason @relation(fields: [group_season_id], references: [id])
+  coach           Coach       @relation(fields: [coach_id], references: [id])
+
+  @@id([group_season_id, coach_id])
+  @@map("group_season_coaches")
+}
+
+// ─── STUDENTS & GUARDIANS ─────────────────────────────────────────────────────
+
+model Student {
+  id                        String        @id @default(uuid())
+  legacy_id                 String?       @unique
+  first_name                String
+  last_name                 String
+  // full_name is NOT stored — computed as first_name || ' ' || last_name
+  phone                     String?
+  email                     String?
+  gender                    Gender?
+  birth_date                DateTime?     @db.Date
+  id_number                 String?
+  status                    StudentStatus @default(active)
+  notes                     String?
+  green_invoice_customer_id String?
+  online_registration_data  Json?
+  created_at                DateTime      @default(now())
+  updated_at                DateTime      @updatedAt
+
+  guardians           StudentGuardian[]
+  enrollments         Enrollment[]
+  attendances         Attendance[]
+  documents           Document[]
+  health_declarations HealthDeclaration[]
+  payments            Payment[]
+  converted_from_trial TrialRequest?     @relation("TrialConversion")
+
+  @@map("students")
+}
+
+model Guardian {
+  id           String   @id @default(uuid())
+  full_name    String
+  phone        String
+  email        String?
+  relationship String?
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  students StudentGuardian[]
+
+  @@map("guardians")
+}
+
+model StudentGuardian {
+  student_id  String
+  guardian_id String
+  is_primary  Boolean  @default(false)
+  student     Student  @relation(fields: [student_id], references: [id])
+  guardian    Guardian @relation(fields: [guardian_id], references: [id])
+
+  @@id([student_id, guardian_id])
+  @@map("student_guardians")
+}
+
+// ─── ENROLLMENT ───────────────────────────────────────────────────────────────
+
+model Enrollment {
+  id                String           @id @default(uuid())
+  legacy_id         String?          @unique
+  student_id        String
+  student           Student          @relation(fields: [student_id], references: [id])
+  group_season_id   String
+  group_season      GroupSeason      @relation(fields: [group_season_id], references: [id])
+  enrollment_option String?
+  pricing_track     PricingTrack     @default(monthly_full_price)
+  joining_month     Int
+  joining_year      Int
+  discount_amount   Float?           @default(0)
+  discount_reason   String?
+  status            EnrollmentStatus @default(active)
+  notes             String?
+  created_at        DateTime         @default(now())
+  updated_at        DateTime         @updatedAt
+
+  charges Charge[]
+
+  @@map("enrollments")
+}
+
+model PricingPlan {
+  id                         String      @id @default(uuid())
+  legacy_id                  String?     @unique
+  group_season_id            String
+  group_season               GroupSeason @relation(fields: [group_season_id], references: [id])
+  enrollment_option          String?     // null = applies to all options
+  joining_month              Int
+  joining_year               Int?        // null = any year
+  monthly_full_price         Float
+  monthly_direct_debit_price Float
+  annual_full_payment_price  Float
+  notes                      String?
+  created_at                 DateTime    @default(now())
+  updated_at                 DateTime    @updatedAt
+
+  @@map("pricing_plans")
+}
+
+// ─── BILLING ──────────────────────────────────────────────────────────────────
+
+model Charge {
+  id            String       @id @default(uuid())
+  enrollment_id String
+  enrollment    Enrollment   @relation(fields: [enrollment_id], references: [id])
+  type          ChargeType
+  description   String
+  period_year   Int?
+  period_month  Int?
+  amount_due    Float
+  amount_paid   Float        @default(0)
+  status        ChargeStatus @default(pending)
+  due_date      DateTime?    @db.Date
+  waived_at     DateTime?
+  waived_by     String?
+  waive_reason  String?
+  notes         String?
+  created_at    DateTime     @default(now())
+  updated_at    DateTime     @updatedAt
+
+  payment_allocations PaymentAllocation[]
+
+  @@map("charges")
+}
+
+// ─── PAYMENTS ─────────────────────────────────────────────────────────────────
+
+model Payment {
+  id                          String          @id @default(uuid())
+  legacy_id                   String?         @unique
+  student_id                  String
+  student                     Student         @relation(fields: [student_id], references: [id])
+  amount                      Float
+  payment_date                DateTime        @db.Date
+  method                      PaymentMethod
+  reference                   String?
+  description                 String?
+  green_invoice_document_id   String?
+  green_invoice_customer_id   String?
+  green_invoice_document_type GIDocumentType?
+  green_invoice_document_url  String?
+  source                      PaymentSource   @default(manual)
+  created_at                  DateTime        @default(now())
+  updated_at                  DateTime        @updatedAt
+
+  allocations PaymentAllocation[]
+
+  @@map("payments")
+}
+
+model PaymentAllocation {
+  id         String   @id @default(uuid())
+  payment_id String
+  payment    Payment  @relation(fields: [payment_id], references: [id])
+  charge_id  String
+  charge     Charge   @relation(fields: [charge_id], references: [id])
+  amount     Float
+  created_at DateTime @default(now())
+
+  @@map("payment_allocations")
+}
+
+model PaymentLink {
+  id                    String            @id @default(uuid())
+  legacy_id             String?           @unique
+  name                  String
+  url                   String?
+  green_invoice_link_id String?
+  amount                Float?
+  status                PaymentLinkStatus @default(active)
+  // [{ payer_name, payer_phone, amount_paid, invoice_number,
+  //    green_invoice_document_id, payment_date, assigned_to_student_id }]
+  receipts              Json              @default("[]")
+  created_at            DateTime          @default(now())
+  updated_at            DateTime          @updatedAt
+
+  @@map("payment_links")
+}
+
+model UnmatchedPayment {
+  id                String          @id @default(uuid())
+  legacy_id         String?         @unique
+  raw_payload       Json
+  reason            UnmatchedReason
+  status            UnmatchedStatus @default(pending)
+  potential_matches String[]
+  created_at        DateTime        @default(now())
+  updated_at        DateTime        @updatedAt
+
+  @@map("unmatched_payments")
+}
+
+// ─── DOCUMENTS ────────────────────────────────────────────────────────────────
+
+model Document {
+  id               String         @id @default(uuid())
+  legacy_id        String?        @unique
+  student_id       String?
+  student          Student?       @relation(fields: [student_id], references: [id])
+  trial_request_id String?
+  trial_request    TrialRequest?  @relation(fields: [trial_request_id], references: [id])
+  type             DocumentType
+  status           DocumentStatus @default(pending)
+  storage_url      String?
+  file_name        String?
+  mime_type        String?
+  size_bytes       Int?
+  uploaded_at      DateTime?
+  uploaded_by      String?
+  notes            String?
+  created_at       DateTime       @default(now())
+  updated_at       DateTime       @updatedAt
+
+  @@map("documents")
+}
+
+model HealthDeclaration {
+  id                   String                       @id @default(uuid())
+  legacy_id            String?                      @unique
+  student_id           String?
+  student              Student?                     @relation(fields: [student_id], references: [id])
+  declared_name        String
+  birth_date           DateTime?                    @db.Date
+  phone                String
+  address              String?
+  // { head_injury, loss_of_consciousness, eye_problems, heart_problems,
+  //   asthma, bone_joint_problems, other: string | null }
+  medical_conditions   Json                         @default("{}")
+  // [{ medication_name, dosage, reason }]
+  current_medications  Json                         @default("[]")
+  // { name, phone, relationship }
+  emergency_contact    Json?
+  signature_url        String?
+  parent_signature_url String?
+  raw_form_data        Json?
+  match_status         HealthDeclarationMatchStatus @default(pending)
+  match_confidence     Float?
+  potential_matches    String[]
+  notes                String?
+  created_at           DateTime                     @default(now())
+  updated_at           DateTime                     @updatedAt
+
+  @@map("health_declarations")
+}
+
+// ─── SCHEDULING & ATTENDANCE ──────────────────────────────────────────────────
+
+model Holiday {
+  id          String      @id @default(uuid())
+  legacy_id   String?     @unique
+  name        String
+  date        DateTime    @db.Date
+  type        HolidayType
+  description String?
+  created_at  DateTime    @default(now())
+  updated_at  DateTime    @updatedAt
+
+  @@map("holidays")
+}
+
+model Lesson {
+  id              String         @id @default(uuid())
+  legacy_id       String?        @unique
+  group_season_id String
+  group_season    GroupSeason    @relation(fields: [group_season_id], references: [id])
+  date            DateTime       @db.Date
+  start_time      String         // HH:MM
+  end_time        String         // HH:MM
+  location        String?
+  category        LessonCategory @default(ice)
+  status          LessonStatus   @default(scheduled)
+  notes           String?
+  created_at      DateTime       @default(now())
+  updated_at      DateTime       @updatedAt
+
+  coaches     LessonCoach[]
+  attendances Attendance[]
+
+  @@map("lessons")
+}
+
+model LessonCoach {
+  lesson_id String
+  coach_id  String
+  lesson    Lesson @relation(fields: [lesson_id], references: [id])
+  coach     Coach  @relation(fields: [coach_id], references: [id])
+
+  @@id([lesson_id, coach_id])
+  @@map("lesson_coaches")
+}
+
+model Attendance {
+  id          String               @id @default(uuid())
+  legacy_id   String?              @unique
+  student_id  String
+  student     Student              @relation(fields: [student_id], references: [id])
+  lesson_id   String
+  lesson      Lesson               @relation(fields: [lesson_id], references: [id])
+  lesson_date DateTime             @db.Date
+  status      AttendanceStatus
+  lesson_type AttendanceLessonType @default(regular)
+  notes       String?
+  created_at  DateTime             @default(now())
+  updated_at  DateTime             @updatedAt
+
+  // Uniqueness enforced at DB level (was frontend-only in Base44)
+  @@unique([student_id, lesson_id])
+  @@map("attendances")
+}
+
+// ─── TRIAL PIPELINE ───────────────────────────────────────────────────────────
+
+model TrialRequest {
+  id                        String       @id @default(uuid())
+  legacy_id                 String?      @unique
+  first_name                String
+  last_name                 String
+  phone                     String
+  email                     String?
+  group_season_id           String?
+  group_season              GroupSeason? @relation(fields: [group_season_id], references: [id])
+  requested_date            DateTime?    @db.Date
+  actual_date               DateTime?    @db.Date
+  status                    TrialStatus  @default(pending)
+  paid                      Boolean      @default(false)
+  amount_paid               Float?
+  health_declaration_signed Boolean      @default(false)
+  converted_student_id      String?      @unique
+  converted_student         Student?     @relation("TrialConversion", fields: [converted_student_id], references: [id])
+  notes                     String?
+  created_at                DateTime     @default(now())
+  updated_at                DateTime     @updatedAt
+
+  documents Document[]
+
+  @@map("trial_requests")
+}
+
+// ─── SECURITY & AUDIT ─────────────────────────────────────────────────────────
+
+model UserLog {
+  id                 String      @id @default(uuid())
+  legacy_id          String?     @unique
+  user_email         String
+  user_name          String
+  action_type        AuditAction
+  entity_type        String?
+  entity_id          String?     // string reference only — not a FK
+  entity_name        String?
+  action_description String
+  old_values         Json?
+  new_values         Json?
+  ip_address         String?
+  user_agent         String?
+  created_at         DateTime    @default(now())
+  updated_at         DateTime    @updatedAt
+
+  @@map("user_logs")
+}
+
+model FailedLoginAttempt {
+  id          String   @id @default(uuid())
+  legacy_id   String?  @unique
+  email       String
+  ip_address  String?
+  user_agent  String?
+  occurred_at DateTime
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  @@map("failed_login_attempts")
+}
+
+model BlockedAccess {
+  id            String    @id @default(uuid())
+  legacy_id     String?   @unique
+  block_type    BlockType
+  blocked_value String
+  reason        String
+  blocked_by    String?
+  active        Boolean   @default(true)
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  @@map("blocked_access")
+}
+
+model SystemSetting {
+  id          String   @id @default(uuid())
+  legacy_id   String?  @unique
+  key         String   @unique
+  value       String
+  description String?
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  @@map("system_settings")
+}
